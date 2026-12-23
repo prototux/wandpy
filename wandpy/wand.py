@@ -120,7 +120,7 @@ class Wand:
         Args:
             mac_address: Optional address to connect to. If not provided, pass
                          one to connect() or let connect() pick the nearest wand.
-            wand_type: Force the wand type instead of detecting it.
+            wand_type: Only connect to this type of wand. Any type by default.
             keepalive_interval: Seconds between keepalive packets (default:
                          what the wand needs - 3s on Kano, none on Magic Caster).
                          Use 0 to disable.
@@ -137,7 +137,9 @@ class Wand:
             connect_timeout: Seconds to wait for the BLE connection
         """
         self.mac_address = mac_address
-        self.wand_type: Optional[WandType] = WandType(wand_type) if wand_type else self.default_wand_type
+        # Type asked for by the user, as opposed to the detected `wand_type`
+        self._required_type: Optional[WandType] = WandType(wand_type) if wand_type else self.default_wand_type
+        self.wand_type: Optional[WandType] = self._required_type
         self.keepalive_interval = keepalive_interval
         self.auto_reconnect = auto_reconnect
         self.imu_streaming = imu_streaming
@@ -150,6 +152,8 @@ class Wand:
         self._device: Optional[BLEDevice] = None
         self._connected = False
         self._closing = False
+        self._established = False  # connect() succeeded and the link has not dropped since
+        self._connect_lock = asyncio.Lock()
         self._keepalive_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
         self.info: Optional[DeviceInfo] = None
@@ -265,11 +269,17 @@ class Wand:
         Returns:
             True on successful connection, False otherwise
         """
+        async with self._connect_lock:
+            return await self._connect(target)
+
+    async def _connect(self, target: ConnectTarget) -> bool:
+        """Body of connect(). Call with `self._connect_lock` held."""
         if self.is_connected:
             return True
 
+        self._closing = False
         if target is None and self.mac_address is None:
-            found = await self.scan(wand_type=self.wand_type)
+            found = await self.scan(wand_type=self._required_type)
             if not found:
                 logger.error("No wand found")
                 return False
@@ -278,7 +288,6 @@ class Wand:
 
         if isinstance(target, WandInfo):
             self.mac_address = target.address
-            self.wand_type = self.wand_type or target.wand_type
             self._device = target.device
         elif isinstance(target, BLEDevice):
             self.mac_address = target.address
@@ -288,7 +297,6 @@ class Wand:
                 self._device = None
             self.mac_address = target
 
-        self._closing = False
         client: Optional[BleakClient] = None
         try:
             # Create BLE client with disconnect callback
@@ -299,20 +307,22 @@ class Wand:
             )
             self._client = client
             await client.connect()
-            await self._optimize_connection_params()
 
-            if not client.is_connected:
+            if self._closing or not client.is_connected:
                 logger.error("Failed to connect")
+                await self._abandon(client)
                 return False
 
             detected = detect_from_client(client)
-            if detected is None and self.wand_type is None:
+            if detected is None and self._required_type is None:
                 logger.error(f"{self.mac_address} does not look like a supported wand")
-                await client.disconnect()
+                await self._abandon(client)
                 return False
-            if detected is not None and self.wand_type is not None and detected != self.wand_type:
-                logger.warning(f"Expected a {self.wand_type.value} wand, found a {detected.value} wand")
-            self.wand_type = detected or self.wand_type
+            if detected is not None and self._required_type is not None and detected != self._required_type:
+                logger.error(f"Expected a {self._required_type.value} wand, found a {detected.value} wand")
+                await self._abandon(client)
+                return False
+            self.wand_type = detected or self._required_type
             self.state.wand_type = self.wand_type
 
             self._driver = driver_for_type(self.wand_type)(self, client)
@@ -322,6 +332,7 @@ class Wand:
 
             # Set up notifications and wand-specific initialization
             await self._driver.start()
+            self.state.button_pressed = self._button.state.is_pressed
 
             # Start background tasks
             self._start_keepalive()
@@ -332,26 +343,46 @@ class Wand:
             except Exception as e:
                 logger.warning(f"Error reading device info: {e}")
 
+            # The link may have dropped during any of the steps above
+            if self._closing or not self.is_connected:
+                logger.error("Connection lost while setting up the wand")
+                await self._abandon(client)
+                return False
+
+            self._established = True
             invoke(self.on_connect, name="connect callback")
             return True
 
+        except asyncio.CancelledError:
+            if client is not None:
+                await self._abandon(client)
+            raise
         except Exception as e:
             logger.error(f"Connection error: {e}")
-            await self._teardown()
-            if client is not None and client.is_connected:
-                self._client = None  # So its disconnect callback is ignored
-                try:
-                    await client.disconnect()
-                except Exception:
-                    pass
+            if client is not None:
+                await self._abandon(client)
             return False
+
+    async def _abandon(self, client: BleakClient) -> None:
+        """Clean up a connection attempt that did not succeed."""
+        await self._teardown()
+        self._client = None  # So its disconnect callback is ignored
+        if client.is_connected:
+            try:
+                await client.disconnect()
+            except Exception as e:
+                logger.debug(f"Error closing connection: {e}")
 
     async def disconnect(self) -> None:
         """Disconnect from the wand and clean up all background tasks."""
         self._closing = True
-        if self._reconnect_task and self._reconnect_task is not asyncio.current_task():
-            self._reconnect_task.cancel()
+        self._established = False
+        reconnect = self._reconnect_task
+        if reconnect and not reconnect.done() and reconnect is not asyncio.current_task():
+            reconnect.cancel()
+            await asyncio.wait({reconnect})  # Let it close its connection attempt
         await self._teardown()
+        self._fail_waiters()
 
         if self._client and self._client.is_connected:
             await self._client.disconnect()
@@ -411,41 +442,40 @@ class Wand:
 
     # ==================== Internal: Connection management ====================
 
-    async def _optimize_connection_params(self) -> None:
-        """Try to negotiate low-latency BLE connection parameters."""
-        try:
-            if hasattr(self._client, "mtu_size"):
-                logger.info(f"Negotiated MTU: {self._client.mtu_size}")
-
-            # Platform-specific low-latency request (may not be available)
-            if hasattr(self._client, "_request_connection_params"):
-                # 7.5ms interval, 0 latency, 100ms timeout
-                await self._client._request_connection_params(6, 6, 0, 100)
-                logger.info("Requested low-latency connection parameters")
-        except Exception as e:
-            logger.debug(f"Could not optimize connection params: {e}")
-
     async def _teardown(self) -> None:
         """Stop background tasks and the driver."""
         self._connected = False
         self.state.connected = False
+        self._release_buttons()
 
-        tasks = [self._keepalive_task]
-        self._keepalive_task = None
-        for task in tasks:
-            if task and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        await self._button.close()
-        if self._driver is not None:
+        # Read both before awaiting: a new connection may replace them meanwhile
+        driver = self._driver
+        task, self._keepalive_task = self._keepalive_task, None
+        if task and not task.done():
+            task.cancel()
             try:
-                await self._driver.stop()
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        if driver is not None:
+            try:
+                await driver.stop()
             except Exception as e:
                 logger.debug(f"Error stopping driver: {e}")
+
+    def _release_buttons(self) -> None:
+        """Report held buttons as released: the wand can no longer tell us."""
+        self._button.release()
+        self.state.button_pressed = False
+        if any(self.state.buttons):
+            self._emit_buttons((False,) * len(self.state.buttons))
+
+    def _fail_waiters(self) -> None:
+        """Wake up wait_for_press()/wait_for_spell() once the wand is gone for good."""
+        for future in self._press_waiters + self._spell_waiters:
+            if not future.done():
+                future.set_exception(NotConnectedError("Connection to the wand was lost"))
 
     def _on_ble_disconnect(self, client: BleakClient) -> None:
         """Handle disconnection reported by bleak."""
@@ -457,10 +487,18 @@ class Wand:
         self.state.connected = False
         spawn(self._teardown())
 
-        invoke(self.on_disconnect, name="disconnect callback")
+        if not self._established:
+            return  # Still inside connect(), which reports the failure itself
+        self._established = False
+        self._release_buttons()
 
-        if self.auto_reconnect and (self._reconnect_task is None or self._reconnect_task.done()):
-            self._reconnect_task = spawn(self._attempt_reconnect())
+        if self.auto_reconnect:
+            if self._reconnect_task is None or self._reconnect_task.done():
+                self._reconnect_task = spawn(self._attempt_reconnect())
+        else:
+            self._fail_waiters()
+
+        invoke(self.on_disconnect, name="disconnect callback")
 
     async def _attempt_reconnect(self) -> None:
         """Attempt to reconnect with exponential backoff."""
@@ -476,6 +514,7 @@ class Wand:
                 return
 
         logger.error("Failed to reconnect after 5 attempts")
+        self._fail_waiters()
 
     def _start_keepalive(self) -> None:
         """Start the keepalive background task, if the wand needs one."""
@@ -558,6 +597,8 @@ class Wand:
 
     async def _process_button(self, raw_value: int, from_poll: bool = False) -> None:
         """Feed the button state machine. Call with `self._button.lock` held."""
+        if not self._connected:
+            return  # Late notification from a dropped link
         await self._button.process(raw_value, from_poll)
         self.state.button_pressed = self._button.state.is_pressed
 
@@ -611,6 +652,10 @@ class Wand:
 
         Returns:
             True if pressed, False if timed out
+
+        Raises:
+            NotConnectedError: If the connection ends while waiting (not
+                raised while reconnecting automatically)
         """
         future = asyncio.get_running_loop().create_future()
         self._press_waiters.append(future)
@@ -632,6 +677,10 @@ class Wand:
 
         Returns:
             The Spell, or None if timed out
+
+        Raises:
+            NotConnectedError: If not connected, or if the connection ends
+                while waiting (not raised while reconnecting automatically)
         """
         self._require(Feature.SPELLS)
         future = asyncio.get_running_loop().create_future()

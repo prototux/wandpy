@@ -189,22 +189,14 @@ class ButtonTracker:
             self.state.last_pressed_time = current_time
             self.state.press_count += 1
 
-            await self._cancel_hold()
+            self._cancel_hold()
             self._hold_task = asyncio.create_task(self._hold_loop())
             event = ButtonEvent.PRESSED
 
         elif not is_pressed and was_pressed:
             # ---- FALLING EDGE (release) ----
             self._debounce_until = current_time + self.debounce_ms / 1000.0
-
-            press_time = self.state.last_pressed_time or current_time
-            duration = current_time - press_time
-
-            self.state.is_pressed = False
-            self.state.last_released_time = current_time
-            self.state.press_history.append((press_time, duration))
-
-            await self._cancel_hold()
+            self._set_released(current_time)
             event = ButtonEvent.RELEASED
 
         self._last_raw_value = raw_value
@@ -212,18 +204,26 @@ class ButtonTracker:
             self.emit(event, self.state)
         return event
 
-    async def close(self) -> None:
-        """Stop the hold task."""
-        await self._cancel_hold()
+    def release(self) -> None:
+        """End the current press, if any (used when the connection ends)."""
+        if self.state.is_pressed:
+            self._set_released(time.time())
+            self._last_raw_value = 0
+            self.emit(ButtonEvent.RELEASED, self.state)
+        else:
+            self._cancel_hold()
 
-    async def _cancel_hold(self) -> None:
+    def _set_released(self, now: float) -> None:
+        press_time = self.state.last_pressed_time or now
+        self.state.is_pressed = False
+        self.state.last_released_time = now
+        self.state.press_history.append((press_time, now - press_time))
+        self._cancel_hold()
+
+    def _cancel_hold(self) -> None:
         task, self._hold_task = self._hold_task, None
-        if task and not task.done() and task is not asyncio.current_task():
+        if task and not task.done():
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
 
     async def _hold_loop(self) -> None:
         """Emit HOLD events while button is pressed."""

@@ -27,7 +27,7 @@ from bleak.backends.characteristic import BleakGATTCharacteristic
 from wandpy.constants import Color, Feature, LedGroup, LedPattern, VibrationPattern, WandType
 from wandpy.device import DeviceInfo
 from wandpy.drivers.base import WandDriver
-from wandpy.errors import WandTimeoutError
+from wandpy.errors import NotConnectedError, WandTimeoutError
 from wandpy.fusion import MAGIC_CASTER_TO_KANO_AXES, OrientationFilter
 from wandpy.imu import MAGIC_CASTER_IMU_RATE_HZ, QuaternionData, RawData
 from wandpy.macro import Macro
@@ -236,7 +236,8 @@ class MagicCasterDriver(WandDriver):
     async def stop(self) -> None:
         for future in self._pending.values():
             if not future.done():
-                future.cancel()
+                # Not cancel(): that would look like the caller's task being cancelled
+                future.set_exception(NotConnectedError("Connection to the wand was lost"))
         self._pending.clear()
 
         if self._imu_streaming and self.client.is_connected:
@@ -304,6 +305,8 @@ class MagicCasterDriver(WandDriver):
 
     async def _request(self, packet: bytes, key: Hashable, timeout: Optional[float] = None) -> bytes:
         """Send `packet` and wait for the notification identified by `key`."""
+        if not self.client.is_connected:
+            raise NotConnectedError()
         timeout = self.request_timeout if timeout is None else timeout
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
