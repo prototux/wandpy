@@ -204,6 +204,7 @@ class MagicCasterDriver(WandDriver):
         self._last_mask: Optional[int] = None
         self._imu_streaming = False
         self._next_sample_index: Optional[int] = None
+        self._led_off_task: Optional[asyncio.Task] = None
         self.orientation = OrientationFilter(
             sample_rate=MAGIC_CASTER_IMU_RATE_HZ, axis_map=MAGIC_CASTER_TO_KANO_AXES
         )
@@ -234,6 +235,7 @@ class MagicCasterDriver(WandDriver):
         logger.info("All subscriptions active")
 
     async def stop(self) -> None:
+        self._cancel_led_off()
         for future in self._pending.values():
             if not future.done():
                 # Not cancel(): that would look like the caller's task being cancelled
@@ -296,9 +298,11 @@ class MagicCasterDriver(WandDriver):
     # ==================== Transport ====================
 
     async def _send(self, packet: bytes) -> None:
-        mtu = getattr(self.client, "mtu_size", None)
-        if mtu and len(packet) > mtu - 3:
-            logger.warning(f"Packet of {len(packet)} bytes exceeds the MTU ({mtu}); the wand may reject it")
+        # Not client.mtu_size: on Linux bleak always reports the minimum there
+        command = self.client.services.get_characteristic(MagicCasterUUIDs.COMMAND)
+        limit = command.max_write_without_response_size if command is not None else None
+        if limit and len(packet) > limit:
+            logger.warning(f"Packet of {len(packet)} bytes exceeds the link's limit ({limit}); the wand may reject it")
         async with self._write_lock:
             logger.debug(f"Write {packet.hex()}")
             await self.client.write_gatt_char(MagicCasterUUIDs.COMMAND, packet, response=False)
@@ -418,6 +422,7 @@ class MagicCasterDriver(WandDriver):
         transition_ms: int,
         duration_ms: Optional[int],
     ) -> None:
+        self._cancel_led_off()
         if pattern == LedPattern.OFF or (color.is_off and pattern == LedPattern.FIXED and not transition_ms):
             if group is None or group == LedGroup.ALL:
                 await self.clear_leds()
@@ -443,15 +448,31 @@ class MagicCasterDriver(WandDriver):
             if transition_ms:
                 logger.debug("Transitions are ignored for LED patterns")
             macro = led_pattern_macro(color, pattern, group)
-            if duration_ms:
-                logger.debug("Duration is ignored for LED patterns")
         await self._send(macro.to_bytes())
+
+        if duration_ms and pattern != LedPattern.FIXED:
+            # Macro loops can't end after an arbitrary time: stop them from here
+            self._led_off_task = asyncio.create_task(self._led_off_after(duration_ms / 1000.0, group))
+
+    def _cancel_led_off(self) -> None:
+        if self._led_off_task and not self._led_off_task.done():
+            self._led_off_task.cancel()
+        self._led_off_task = None
+
+    async def _led_off_after(self, delay: float, group: LedGroup) -> None:
+        await asyncio.sleep(delay)
+        try:
+            await self._send(bytes([Command.MACRO_FLUSH]))
+            await self._set_groups(Color.OFF, group)
+        except Exception as e:
+            logger.debug(f"Could not turn LED off: {e}")
 
     async def _set_groups(self, color: Color, group: LedGroup) -> None:
         for g in LedGroup.expand(group):
             await self._send(bytes([Command.LIGHT_SET, int(g), color.r, color.g, color.b]))
 
     async def clear_leds(self) -> None:
+        self._cancel_led_off()
         await self._send(bytes([Command.MACRO_FLUSH]))
         await self._send(bytes([Command.LIGHT_CLEAR_ALL]))
 
@@ -467,10 +488,12 @@ class MagicCasterDriver(WandDriver):
 
     async def play_macro(self, macro: Macro, replace: bool) -> None:
         if replace:
+            self._cancel_led_off()
             await self._send(bytes([Command.MACRO_FLUSH]))
         await self._send(macro.to_bytes())
 
     async def stop_macro(self) -> None:
+        self._cancel_led_off()
         await self._send(bytes([Command.MACRO_FLUSH]))
 
     # ==================== IMU ====================

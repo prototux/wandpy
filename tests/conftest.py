@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import struct
+from types import SimpleNamespace
 from typing import Callable, Dict, List, Tuple
 
 import pytest
@@ -20,6 +21,9 @@ class FakeServices:
     def get_service(self, uuid):
         return object() if uuid.lower() in self.uuids else None
 
+    def get_characteristic(self, uuid):
+        return SimpleNamespace(max_write_without_response_size=244)
+
 
 class FakeClient:
     """Minimal stand-in for bleak.BleakClient."""
@@ -32,7 +36,7 @@ class FakeClient:
         self.disconnected_callback = disconnected_callback
         self.is_connected = False
         self.services = FakeServices(self.service_uuids)
-        self.mtu_size = 247
+        self.mtu_size = 23  # What bleak reports on Linux, whatever the real MTU
         self.handlers: Dict[str, Callable] = {}
         self.writes: List[Tuple[str, bytes]] = []
         self.reads: Dict[str, bytes] = {}
