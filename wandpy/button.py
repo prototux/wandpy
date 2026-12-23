@@ -147,9 +147,11 @@ class ButtonTracker:
         self._last_raw_value: Optional[int] = None
         self._debounce_until: float = 0.0
         self._hold_task: Optional[asyncio.Task] = None
+        self._deferred: Optional[asyncio.TimerHandle] = None
 
     def reset(self, raw_value: int = 0) -> None:
         """Forget the current press (used on (re)connect)."""
+        self._cancel_deferred()
         self._last_raw_value = raw_value
         self._debounce_until = 0.0
         self.state.is_pressed = raw_value != 0
@@ -171,9 +173,20 @@ class ButtonTracker:
         if not from_poll:
             self.state.last_notification_time = current_time
 
-        # Debounce check
+        self._cancel_deferred()
         if current_time < self._debounce_until:
+            # Don't drop the value: if it is the last one, nothing else would
+            # correct the state. Apply it once the debounce time has passed.
+            self._deferred = asyncio.get_running_loop().call_later(
+                self._debounce_until - current_time, self._apply, raw_value
+            )
             return None
+        return self._apply(raw_value)
+
+    def _apply(self, raw_value: int) -> Optional[ButtonEvent]:
+        """Update the state from a debounced value and emit the edge event, if any."""
+        self._deferred = None
+        current_time = time.time()
 
         if raw_value == self._last_raw_value:
             return None
@@ -206,6 +219,7 @@ class ButtonTracker:
 
     def release(self) -> None:
         """End the current press, if any (used when the connection ends)."""
+        self._cancel_deferred()
         if self.state.is_pressed:
             self._set_released(time.time())
             self._last_raw_value = 0
@@ -219,6 +233,11 @@ class ButtonTracker:
         self.state.last_released_time = now
         self.state.press_history.append((press_time, now - press_time))
         self._cancel_hold()
+
+    def _cancel_deferred(self) -> None:
+        if self._deferred is not None:
+            self._deferred.cancel()
+            self._deferred = None
 
     def _cancel_hold(self) -> None:
         task, self._hold_task = self._hold_task, None
