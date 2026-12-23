@@ -11,6 +11,8 @@ Differences to keep in mind:
   orientation at connection time (or the last `reset_quaternions()`) and
   slowly drifts. Pitch and roll are absolute (gravity referenced).
 - Gyroscope bias is estimated automatically whenever the wand rests still.
+  A steady turn slower than `rest_gyro_threshold` looks the same as bias to
+  the sensors and is absorbed too.
 
 The output uses the frame of the Kano wand's quaternions (X right, Y up, tip
 towards -Z, as in three.js which Kano's software is built on), so the Euler
@@ -54,7 +56,7 @@ class OrientationFilter:
         ki: float = 0.0,
         axis_map: Sequence[Tuple[int, int]] = IDENTITY_AXES,
         estimate_gyro_bias: bool = True,
-        rest_gyro_threshold: float = 0.15,  # rad/s
+        rest_gyro_threshold: float = 0.06,  # rad/s (3.4 deg/s), also the largest bias learned
         rest_accel_tolerance: float = 0.05,  # g
         rest_duration: float = 0.5,  # s
         bias_alpha: float = 0.02,
@@ -142,8 +144,9 @@ class OrientationFilter:
     def _update_bias(self, g: Vector, a_norm: float) -> None:
         still = (
             abs(a_norm - 1.0) < self.rest_accel_tolerance
-            and max(abs(g[0] - self.gyro_bias[0]), abs(g[1] - self.gyro_bias[1]), abs(g[2] - self.gyro_bias[2]))
-            < self.rest_gyro_threshold
+            # Raw rate, not relative to the bias: otherwise the learned bias
+            # could follow a slow turn and keep raising the limit
+            and max(abs(g[0]), abs(g[1]), abs(g[2])) < self.rest_gyro_threshold
         )
         self._rest_count = self._rest_count + 1 if still else 0
         if self._rest_count >= self.rest_samples_needed:
