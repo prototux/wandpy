@@ -109,7 +109,9 @@ async with MagicCasterWand() as wand:
 ```
 
 The wand reconnects by itself if the link drops. Set `wand.on_disconnect` and
-`wand.on_connect` to be notified, or pass `auto_reconnect=False`.
+`wand.on_connect` to be notified, or pass `auto_reconnect=False`. When the
+connection ends for good (you disconnect, or reconnecting fails 5 times),
+`wait_for_press()` and `wait_for_spell()` raise `NotConnectedError`.
 
 ### Lights
 
@@ -285,7 +287,7 @@ else:
 | Option                    | Default         | What it does                                                         |
 | ------------------------- | --------------- | -------------------------------------------------------------------- |
 | `mac_address`             | `None`          | Wand to connect to; `None` picks the nearest one                     |
-| `wand_type`               | `None`          | Force `WandType.KANO` or `WandType.MAGIC_CASTER` instead of detecting |
+| `wand_type`               | `None`          | Only connect to a `WandType.KANO` or `WandType.MAGIC_CASTER` wand |
 | `auto_reconnect`          | `True`          | Reconnect after an unexpected disconnection                          |
 | `imu_streaming`           | `True`          | Stream motion data from the start                                    |
 | `keepalive_interval`      | wand's need     | Seconds between keepalive packets, `0` to disable                    |
