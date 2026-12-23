@@ -127,15 +127,13 @@ class QuaternionData:
             inv = 1.0 / length
             x, y, z, w = x * inv, y * inv, z * inv, w * inv
 
-            # Full rotation matrix (same as JS makeRotationFromQuaternion)
+            # Rotation matrix terms (same as JS makeRotationFromQuaternion)
             m00 = 1.0 - 2.0 * (y * y + z * z)
-            m01 = 2.0 * (x * y - w * z)
             m02 = 2.0 * (x * z + w * y)
             m10 = 2.0 * (x * y + w * z)
             m11 = 1.0 - 2.0 * (x * x + z * z)
             m12 = 2.0 * (y * z - w * x)
             m20 = 2.0 * (x * z - w * y)
-            m21 = 2.0 * (y * z + w * x)
             m22 = 1.0 - 2.0 * (x * x + y * y)
 
             # YXZ extraction: yaw about Y, pitch about X, roll about Z
@@ -148,7 +146,7 @@ class QuaternionData:
             if abs(cos_pitch) < 0.0001:
                 # Gimbal lock: pitch = ±90° (wand pointing straight up/down)
                 pitch = math.copysign(90.0, sin_pitch)
-                yaw = math.degrees(math.atan2(-m20, m21))
+                yaw = math.degrees(math.atan2(-m20, m00))
                 roll = 0.0
             else:
                 pitch = math.degrees(pitch_rad)
