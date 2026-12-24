@@ -37,7 +37,7 @@ from wandpy.button import ButtonEvent, ButtonState, ButtonTracker
 from wandpy.constants import Color, Feature, LedGroup, LedPattern, VibrationPattern, WandType
 from wandpy.device import DeviceInfo, WandInfo
 from wandpy.drivers import WandDriver, detect_from_advertisement, detect_from_client, driver_for_type
-from wandpy.errors import NotConnectedError, UnsupportedFeatureError
+from wandpy.errors import NotConnectedError, UnsupportedFeatureError, WandError
 from wandpy.imu import FusedData, QuaternionData, RawData
 from wandpy.macro import Macro
 from wandpy.spell import Spell
@@ -157,6 +157,8 @@ class Wand:
         self._keepalive_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
         self.info: Optional[DeviceInfo] = None
+        #: Why the latest connect() returned False, None if it succeeded
+        self.last_error: Optional[Exception] = None
 
         # State tracking
         self.state = WandState()
@@ -207,6 +209,9 @@ class Wand:
         # Connection callbacks
         self.on_connect: Optional[Callable[[], Any]] = None
         self.on_disconnect: Optional[Callable[[], Any]] = None
+
+        # Called when automatic reconnection gives up (see `last_error`)
+        self.on_reconnect_failed: Optional[Callable[[], Any]] = None
 
     def __repr__(self) -> str:
         status = "connected" if self.is_connected else "disconnected"
@@ -267,7 +272,8 @@ class Wand:
                     scans and connects to the nearest wand.
 
         Returns:
-            True on successful connection, False otherwise
+            True on successful connection, False otherwise (the reason is in
+            `last_error`)
         """
         async with self._connect_lock:
             return await self._connect(target)
@@ -278,11 +284,11 @@ class Wand:
             return True
 
         self._closing = False
+        self.last_error = None
         if target is None and self.mac_address is None:
             found = await self.scan(wand_type=self._required_type)
             if not found:
-                logger.error("No wand found")
-                return False
+                return self._connect_failed(WandError("No wand found"))
             target = found[0]
             logger.info(f"Found {target}")
 
@@ -312,20 +318,19 @@ class Wand:
             await client.connect()
 
             if self._closing or not client.is_connected:
-                logger.error("Failed to connect")
                 await self._abandon(client)
-                return False
+                return self._connect_failed(NotConnectedError("The connection was closed while connecting"))
 
             detected = detect_from_client(client)
             wand_type = detected or self._required_type
             if wand_type is None:
-                logger.error(f"{self.mac_address} does not look like a supported wand")
                 await self._abandon(client)
-                return False
+                return self._connect_failed(WandError(f"{self.mac_address} does not look like a supported wand"))
             if detected is not None and self._required_type is not None and detected != self._required_type:
-                logger.error(f"Expected a {self._required_type.value} wand, found a {detected.value} wand")
                 await self._abandon(client)
-                return False
+                return self._connect_failed(
+                    WandError(f"Expected a {self._required_type.value} wand, found a {detected.value} wand")
+                )
             self.wand_type = wand_type
             self.state.wand_type = self.wand_type
 
@@ -349,9 +354,8 @@ class Wand:
 
             # The link may have dropped during any of the steps above
             if self._closing or not self.is_connected:
-                logger.error("Connection lost while setting up the wand")
                 await self._abandon(client)
-                return False
+                return self._connect_failed(NotConnectedError("Connection lost while setting up the wand"))
 
             self._established = True
             invoke(self.on_connect, name="connect callback")
@@ -362,10 +366,22 @@ class Wand:
                 await self._abandon(client)
             raise
         except Exception as e:
-            logger.error(f"Connection error: {e}")
             if client is not None:
                 await self._abandon(client)
-            return False
+            return self._connect_failed(e)
+
+    def _connect_failed(self, error: Exception) -> bool:
+        """Record why connect() is about to return False."""
+        self.last_error = error
+        logger.error(f"Connection error: {error or type(error).__name__}")
+        return False
+
+    def _connection_error(self) -> ConnectionError:
+        """The exception for a failed connect(), carrying its reason."""
+        reason = self.last_error
+        error = ConnectionError(f"Could not connect to a wand: {reason or type(reason).__name__}")
+        error.__cause__ = reason
+        return error
 
     async def _abandon(self, client: BleakClient) -> None:
         """Clean up a connection attempt that did not succeed."""
@@ -394,7 +410,7 @@ class Wand:
 
     async def __aenter__(self) -> "Wand":
         if not await self.connect():
-            raise ConnectionError("Could not connect to a wand")
+            raise self._connection_error()
         return self
 
     async def __aexit__(self, *exc_info: Any) -> None:
@@ -519,6 +535,7 @@ class Wand:
 
         logger.error("Failed to reconnect after 5 attempts")
         self._fail_waiters()
+        invoke(self.on_reconnect_failed, name="reconnect failed callback")
 
     def _start_keepalive(self, driver: WandDriver) -> None:
         """Start the keepalive background task, if the wand needs one."""
@@ -900,5 +917,5 @@ async def connect(
     """
     wand = Wand(wand_type=wand_type, **options)
     if not await wand.connect(target):
-        raise ConnectionError("Could not connect to a wand")
+        raise wand._connection_error()
     return wand
