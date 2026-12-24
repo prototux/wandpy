@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from conftest import FakeClient, FakeKanoClient, FakeMagicCasterClient
+
 from wandpy import ButtonEvent, KanoWand, NotConnectedError, Wand, WandType
 from wandpy.drivers.kano import KanoUUIDs
 from wandpy.drivers.magic_caster import MagicCasterUUIDs

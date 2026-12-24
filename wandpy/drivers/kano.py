@@ -129,7 +129,7 @@ class KanoDriver(WandDriver):
             button.reset(0)
 
         try:
-            self._parse_battery(await self.client.read_gatt_char(KanoUUIDs.BATTERY))
+            self._parse_battery(bytes(await self.client.read_gatt_char(KanoUUIDs.BATTERY)))
         except Exception as e:
             logger.warning(f"Could not read battery level: {e}")
 
@@ -275,7 +275,7 @@ class KanoDriver(WandDriver):
             self.wand._emit_temperature(struct.unpack("<h", data[:2])[0])
 
     def _handle_battery(self, sender: BleakGATTCharacteristic, data: bytearray) -> None:
-        self._parse_battery(data)
+        self._parse_battery(bytes(data))
 
     def _parse_battery(self, data: bytes) -> None:
         if len(data) >= 1:

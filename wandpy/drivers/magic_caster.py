@@ -334,10 +334,10 @@ class MagicCasterDriver(WandDriver):
         if len(data) >= 1:
             self.wand._emit_battery(data[0])
 
-    def _handle_notification(self, sender: BleakGATTCharacteristic, data: bytearray) -> None:
-        if not data:
+    def _handle_notification(self, sender: BleakGATTCharacteristic, packet: bytearray) -> None:
+        if not packet:
             return
-        data = bytes(data)
+        data = bytes(packet)
         opcode = data[0]
         try:
             if opcode == Response.IMU:
@@ -403,7 +403,7 @@ class MagicCasterDriver(WandDriver):
                 wand_type=WandType.MAGIC_CASTER,
                 sample_index=(start_index + i) & 0xFFFF,
             )
-            if not sample.valid:
+            if sample.gyro_rads is None or sample.accel_g is None:
                 continue
             self.orientation.update(sample.gyro_rads, sample.accel_g, dt)
             dt = period

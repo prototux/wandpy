@@ -6,8 +6,8 @@ import asyncio
 import struct
 
 import pytest
-
 from conftest import FakeClient, FakeKanoClient, FakeMagicCasterClient, imu_packet
+
 from wandpy import (
     ButtonEvent,
     Color,

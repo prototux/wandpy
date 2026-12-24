@@ -28,7 +28,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from typing import Any, Callable, ClassVar, Deque, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, ClassVar, Deque, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union, cast
 
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
@@ -297,11 +297,14 @@ class Wand:
                 self._device = None
             self.mac_address = target
 
+        address = self._device or self.mac_address
+        assert address is not None  # Given, or found by the scan above
+
         client: Optional[BleakClient] = None
         try:
             # Create BLE client with disconnect callback
             client = BleakClient(
-                self._device or self.mac_address,
+                address,
                 disconnected_callback=self._on_ble_disconnect,
                 timeout=self.connect_timeout,
             )
@@ -314,7 +317,8 @@ class Wand:
                 return False
 
             detected = detect_from_client(client)
-            if detected is None and self._required_type is None:
+            wand_type = detected or self._required_type
+            if wand_type is None:
                 logger.error(f"{self.mac_address} does not look like a supported wand")
                 await self._abandon(client)
                 return False
@@ -322,20 +326,20 @@ class Wand:
                 logger.error(f"Expected a {self._required_type.value} wand, found a {detected.value} wand")
                 await self._abandon(client)
                 return False
-            self.wand_type = detected or self._required_type
+            self.wand_type = wand_type
             self.state.wand_type = self.wand_type
 
-            self._driver = driver_for_type(self.wand_type)(self, client)
+            self._driver = driver_for_type(wand_type)(self, client)
             self._connected = True
             self.state.connected = True
-            logger.info(f"Connected to {self.mac_address} ({self.wand_type.value})")
+            logger.info(f"Connected to {self.mac_address} ({wand_type.value})")
 
             # Set up notifications and wand-specific initialization
             await self._driver.start()
             self.state.button_pressed = self._button.state.is_pressed
 
             # Start background tasks
-            self._start_keepalive()
+            self._start_keepalive(self._driver)
 
             # Read device info
             try:
@@ -516,23 +520,23 @@ class Wand:
         logger.error("Failed to reconnect after 5 attempts")
         self._fail_waiters()
 
-    def _start_keepalive(self) -> None:
+    def _start_keepalive(self, driver: WandDriver) -> None:
         """Start the keepalive background task, if the wand needs one."""
         interval = self.keepalive_interval
         if interval is None:
-            interval = self._driver.default_keepalive_interval
+            interval = driver.default_keepalive_interval
         if not interval or interval <= 0:
             return
         if self._keepalive_task:
             self._keepalive_task.cancel()
-        self._keepalive_task = asyncio.create_task(self._keepalive_loop(interval))
+        self._keepalive_task = asyncio.create_task(self._keepalive_loop(driver, interval))
 
-    async def _keepalive_loop(self, interval: float) -> None:
+    async def _keepalive_loop(self, driver: WandDriver, interval: float) -> None:
         """Send periodic keepalive packets to maintain connection."""
         while self._connected:
             try:
                 if self._client and self._client.is_connected:
-                    await self._driver.keepalive()
+                    await driver.keepalive()
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
                 break
@@ -834,8 +838,8 @@ class Wand:
         """
         driver = self._require(Feature.BUTTON_THRESHOLDS)
         if len(thresholds) == 2 and all(isinstance(v, int) for v in thresholds):
-            thresholds = [tuple(thresholds)] * driver.button_count
-        await driver.set_button_thresholds(list(thresholds))
+            thresholds = [cast(Tuple[int, int], tuple(thresholds))] * driver.button_count
+        await driver.set_button_thresholds(cast(List[Tuple[int, int]], list(thresholds)))
 
     # ==================== Public: Data history ====================
 

@@ -7,8 +7,8 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-
 from conftest import FakeClient, FakeMagicCasterClient
+
 from wandpy import Color, LedGroup, LedPattern, Macro, Wand
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
