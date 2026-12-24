@@ -24,7 +24,7 @@ touch pads, temperature…) are on the same object.
 
 ## Installation
 
-You need Python 3.9+ and a computer with Bluetooth Low Energy (Linux, macOS or
+You need Python 3.10+ and a computer with Bluetooth Low Energy (Linux, macOS or
 Windows; WandPy uses [bleak](https://github.com/hbldh/bleak)).
 
 ```bash

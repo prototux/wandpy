@@ -15,15 +15,14 @@ import math
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Any, Callable, List, Optional, Tuple
 
 import pygame
-from pygame.locals import *
+from pygame.locals import DOUBLEBUF, K_1, K_2, K_3, K_4, K_5, K_ESCAPE, KEYDOWN, MOUSEBUTTONDOWN, QUIT, K_c, K_p
 
 from wandpy import ButtonEvent, Color, VibrationPattern, Wand
-from wandpy.imu import QuaternionData, RawData, FusedData
-
+from wandpy.imu import FusedData, QuaternionData, RawData
 
 # ============== DATA STRUCTURES ==============
 

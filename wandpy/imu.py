@@ -35,6 +35,11 @@ MAGIC_CASTER_ACCEL_SCALE = 1.0 / 2048.0  # LSB -> g
 MAGIC_CASTER_GYRO_SCALE = 0.0010908308  # LSB -> rad/s
 MAGIC_CASTER_IMU_RATE_HZ = 234.0  # Samples per second
 
+
+def _scale(v: Tuple[float, float, float], factor: float) -> Tuple[float, float, float]:
+    return (v[0] * factor, v[1] * factor, v[2] * factor)
+
+
 @dataclass
 class QuaternionData:
     """
@@ -315,15 +320,15 @@ class RawData:
         self.accel_xyz = (values[3], values[4], values[5])
         self.gyro = dict(zip("xyz", self.gyro_xyz))
         self.accel = dict(zip("xyz", self.accel_xyz))
-        self.accel_g = tuple(v * MAGIC_CASTER_ACCEL_SCALE for v in self.accel_xyz)
-        self.gyro_rads = tuple(v * MAGIC_CASTER_GYRO_SCALE for v in self.gyro_xyz)
+        self.accel_g = _scale(self.accel_xyz, MAGIC_CASTER_ACCEL_SCALE)
+        self.gyro_rads = _scale(self.gyro_xyz, MAGIC_CASTER_GYRO_SCALE)
 
     @property
     def gyro_dps(self) -> Optional[Tuple[float, float, float]]:
         """Angular rate in degrees per second, when the scale is known."""
         if self.gyro_rads is None:
             return None
-        return tuple(math.degrees(v) for v in self.gyro_rads)
+        return _scale(self.gyro_rads, 180.0 / math.pi)
 
     def to_dict(self) -> Dict[str, Any]:
         """
@@ -361,7 +366,7 @@ class RawData:
         Returns:
             Formatted string with all parsed values.
         """
-        if not self.valid:
+        if self.accel_xyz is None or self.gyro_xyz is None:
             return f"RawData(valid=False, error='{self.error}', raw_hex={self.raw_hex})"
         ax, ay, az = self.accel_xyz
         gx, gy, gz = self.gyro_xyz
@@ -477,7 +482,7 @@ class FusedData:
         Returns:
             Formatted string with all parsed values.
         """
-        if not self.valid:
+        if self.filtered_accel is None:
             return (
                 f"FusedData(valid=False, error='{self.error}', raw_hex={self.raw_hex})"
             )
