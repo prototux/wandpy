@@ -7,7 +7,8 @@ import asyncio
 import pytest
 from conftest import FakeClient, FakeKanoClient, FakeMagicCasterClient
 
-from wandpy import ButtonEvent, KanoWand, NotConnectedError, Wand, WandType
+import wandpy
+from wandpy import ButtonEvent, KanoWand, NotConnectedError, Wand, WandError, WandType
 from wandpy.drivers.kano import KanoUUIDs
 from wandpy.drivers.magic_caster import MagicCasterUUIDs
 
@@ -242,5 +243,49 @@ def test_held_button_is_released_when_connection_ends(fake_ble, client_cls, endi
         assert len(buttons) == 2 and not any(buttons[-1])
         assert not wand.is_button_pressed() and not wand.state.button_pressed
         assert not any(wand.state.buttons)
+
+    asyncio.run(scenario())
+
+
+def test_failure_reason_is_available(fake_ble):
+    class Unreachable(FakeKanoClient):
+        async def connect(self):
+            raise OSError("adapter is off")
+
+    async def scenario():
+        wand = Wand(ADDRESS)
+        fake_ble(Unreachable)
+        assert await wand.connect() is False
+        assert isinstance(wand.last_error, OSError)
+
+        for attempt in (wandpy.connect(ADDRESS), Wand(ADDRESS).__aenter__()):
+            with pytest.raises(ConnectionError, match="adapter is off") as caught:
+                await attempt
+            assert isinstance(caught.value.__cause__, OSError)
+
+        fake_ble(FakeClient)
+        assert await wand.connect() is False
+        assert isinstance(wand.last_error, WandError) and "supported wand" in str(wand.last_error)
+
+        fake_ble(FakeKanoClient)
+        assert await wand.connect() and wand.last_error is None
+        await wand.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_giving_up_reconnection_is_reported(fake_ble, fast_sleep):
+    fake_ble(FakeKanoClient)
+
+    async def scenario():
+        wand = Wand(ADDRESS)
+        gave_up = []
+        wand.on_reconnect_failed = lambda: gave_up.append(wand.last_error)
+        await wand.connect()
+        fake_ble(FakeClient)  # Reconnections only find an unsupported device
+        FakeClient.instances[-1].drop()
+        await asyncio.wait_for(wand._reconnect_task, 5)
+        assert len(gave_up) == 1 and isinstance(gave_up[0], WandError)
+        assert len(FakeClient.instances) == 6
 
     asyncio.run(scenario())

@@ -90,7 +90,7 @@ async with Wand() as wand:
 
 # Without a "with" block
 wand = Wand()
-await wand.connect()          # Returns False if no wand was found
+await wand.connect()          # Returns False on failure, see wand.last_error
 ...
 await wand.disconnect()
 
@@ -112,6 +112,7 @@ The wand reconnects by itself if the link drops. Set `wand.on_disconnect` and
 `wand.on_connect` to be notified, or pass `auto_reconnect=False`. When the
 connection ends for good (you disconnect, or reconnecting fails 5 times),
 `wait_for_press()` and `wait_for_spell()` raise `NotConnectedError`.
+`wand.on_reconnect_failed` is called when reconnecting gives up.
 
 ### Lights
 
@@ -314,6 +315,7 @@ ones to send commands to the wand.
 | `on_temperature`     | `int`                               | Temperature update (Kano)                     |
 | `on_connect`         | nothing                             | Connected (also after a reconnection)         |
 | `on_disconnect`      | nothing                             | Connection lost unexpectedly                  |
+| `on_reconnect_failed` | nothing                            | Automatic reconnection gave up                |
 
 ### Methods and properties
 
@@ -322,6 +324,7 @@ ones to send commands to the wand.
 | `Wand.scan(timeout, wand_type)`                                    | List nearby wands (`WandInfo`)                  |
 | `connect(target)` / `disconnect()`                                 | Open / close the connection                     |
 | `is_connected`, `wand_type`, `features`, `supports(feature)`       | What is connected and what it can do            |
+| `last_error`                                                       | Why the last `connect()` failed, or `None`      |
 | `info`, `get_device_info()`                                        | Model, firmware, serial number…                 |
 | `state`                                                            | Latest values: battery, buttons, orientation…   |
 | `set_led(color, pattern, group=, transition_ms=, duration_ms=)`    | Set the light                                   |
